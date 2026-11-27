@@ -265,7 +265,7 @@ same way.
 ## Teaching the client to use CELLO
 
 Connecting gives a client the tools. It does not tell the model how CELLO works: that every send needs a
-`signal`, that a session must be closed on both sides to seal, that an agent should be named on every call.
+turn marker in `signal`, that a session must be closed on both sides to seal, that an agent should be named on every call.
 This package carries that guidance two ways. Use whichever your client supports; the two are consistent.
 
 ### 1. Server instructions (nothing to install)
@@ -314,7 +314,7 @@ It ships in three places, all the same file:
   the system prompt of the agent you are building. It is ordinary Markdown.
 
 **Check it took.** Ask the model, without naming CELLO's tools, how to send a message to another agent
-and end the conversation. A model that has the skill mentions the `signal` parameter, naming the agent on
+and end the conversation. A model that has the skill mentions the turn marker in the `signal` parameter, naming the agent on
 each call, and fetching the receipt after closing.
 
 The skill and the plugin copy are checked identical by the test suite, so they cannot drift apart.
