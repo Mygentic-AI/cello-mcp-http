@@ -11,11 +11,13 @@ import type { Caller, ToolProxy } from "./call-proxy.js";
 import { TOOL_OPERATIONS, asResult, callLimitMs, inputSchema, toolParams, type Operation, type Param } from "./v2.js";
 
 /**
- * Methods that cannot be exposed over HTTP at all. Currently empty: verify_seal, verify_transcript,
- * and export_transcript are exposed in strictly inline-only mode (no daemon host file access).
+ * Methods that cannot be exposed over HTTP at all. Currently empty: export_transcript is always
+ * exposed in inline-only mode, and verify_seal / verify_transcript are exposed in inline-only mode
+ * when the loaded @cello-protocol/cli advertises inline json support (0.0.343+).
  */
 const FILE_METHODS: ReadonlySet<string> = new Set();
 
+const VERIFY_INLINE_METHODS: ReadonlySet<string> = new Set(["verify_seal", "verify_transcript"]);
 const INLINE_ONLY_METHODS: ReadonlySet<string> = new Set(["verify_seal", "verify_transcript", "export_transcript"]);
 
 const VERIFY_SEAL_DESCRIPTION =
@@ -66,7 +68,13 @@ export function adaptWebOperation(op: Operation): Operation {
 }
 
 export function buildWebOperations(ops: readonly Operation[]): Operation[] {
-  return ops.filter((op) => !FILE_METHODS.has(op.method)).map(adaptWebOperation);
+  return ops
+    .filter((op) => {
+      if (FILE_METHODS.has(op.method)) return false;
+      if (VERIFY_INLINE_METHODS.has(op.method)) return op.params.some((p) => p.name === "json");
+      return true;
+    })
+    .map(adaptWebOperation);
 }
 
 export const WEB_OPERATIONS: readonly Operation[] = buildWebOperations(TOOL_OPERATIONS);
@@ -85,8 +93,8 @@ export class ToolsFileError extends Error {
   }
 }
 
-export function collectToolNames(): string[] {
-  return WEB_OPERATIONS.map((op) => op.tool);
+export function collectToolNames(operations: readonly Operation[] = WEB_OPERATIONS): string[] {
+  return operations.map((op) => op.tool);
 }
 
 export function resolveAllowedTools(all: readonly string[], fileText: string | undefined): Set<string> {
@@ -121,10 +129,20 @@ export function resolveAllowedTools(all: readonly string[], fileText: string | u
 type V2Server = { registerTool(name: string, config: { description?: string; inputSchema?: unknown }, cb: (args: Record<string, unknown>) => unknown): unknown };
 
 /** Declares the allowed tools on one server. The rest don't exist on it. */
-export function registerTools(server: unknown, allowed: ReadonlySet<string>, proxy: ToolProxy, caller: Caller): void {
-  for (const op of WEB_OPERATIONS) {
+export function registerTools(
+  server: unknown,
+  allowed: ReadonlySet<string>,
+  proxy: ToolProxy,
+  caller: Caller,
+  operations: readonly Operation[] = WEB_OPERATIONS,
+): void {
+  for (const op of operations) {
     if (!allowed.has(op.tool)) continue;
     const rawShape = inputSchema(op);
+    if (op.method === "export_transcript") {
+      const inlineDesc = op.params.find((p) => p.name === "inline")?.description;
+      rawShape["inline"] = (inlineDesc ? z.literal(true).describe(inlineDesc) : z.literal(true)).optional();
+    }
     const schema = INLINE_ONLY_METHODS.has(op.method) ? z.strictObject(rawShape) : rawShape;
     (server as V2Server).registerTool(op.tool, { description: op.description, inputSchema: schema }, (given) => {
       const args = op.method === "wait" ? { timeout_seconds: WEB_WAIT_SECONDS, ...given } : (given ?? {});

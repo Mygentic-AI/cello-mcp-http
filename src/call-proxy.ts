@@ -35,13 +35,24 @@ const COUNTED_READS: ReadonlySet<string> = new Set(["receive", "channel_read"]);
 
 export const MAX_INLINE_JSON_BYTES = 2 * 1024 * 1024;
 const VERIFY_INLINE_METHODS: ReadonlySet<string> = new Set(["verify_seal", "verify_transcript"]);
+const FORBIDDEN_PARAM_KEYS: readonly string[] = ["__proto__", "constructor", "prototype"];
+
+function assertNoForbiddenOwnKeys(params: Record<string, unknown>): void {
+  for (const key of FORBIDDEN_PARAM_KEYS) {
+    if (Object.hasOwn(params, key)) {
+      throw new DaemonRefused("bad_argument", `Parameter key ${JSON.stringify(key)} is not allowed.`);
+    }
+  }
+}
 
 /**
  * Defense-in-depth boundary for inline-only HTTP operations.
- * Rejects file-path arguments on verify tools and export_transcript, enforces the 2 MiB cap on
- * inline verification JSON, and forces inline: true on export_transcript.
+ * Rejects prototype-pollution own keys, file-path arguments on verify tools and export_transcript,
+ * enforces the 2 MiB cap on inline verification JSON, and forces inline: true on export_transcript.
  */
 export function enforceInlineParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+  assertNoForbiddenOwnKeys(params);
+
   if (VERIFY_INLINE_METHODS.has(method)) {
     if ("file" in params && params["file"] !== undefined) {
       throw new DaemonRefused(
@@ -83,6 +94,30 @@ export function enforceInlineParams(method: string, params: Record<string, unkno
   return params;
 }
 
+/**
+ * Normalizes the <= 0.0.342 export_transcript daemon response (`{ file, summary }`)
+ * into the 0.0.343+ inline response shape (`{ ...summary, inline: true, transcript }`).
+ */
+export function normalizeExportTranscriptResult(result: unknown): unknown {
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return result;
+  const record = result as Record<string, unknown>;
+  if (record["inline"] === true) return result;
+  if (
+    "file" in record &&
+    record["file"] !== undefined &&
+    typeof record["summary"] === "object" &&
+    record["summary"] !== null &&
+    !Array.isArray(record["summary"])
+  ) {
+    return {
+      ...(record["summary"] as Record<string, unknown>),
+      inline: true,
+      transcript: record["file"],
+    };
+  }
+  return result;
+}
+
 export class DaemonRoute {
   readonly #socketPath: string;
   readonly #log: LogFn;
@@ -106,7 +141,8 @@ export class DaemonRoute {
         scope?.signal.addEventListener("abort", hangUp, { once: true });
         try {
           const deferred = COUNTED_READS.has(method) && scope !== undefined;
-          const result = await client.call(method, deferred ? { ...safeParams, defer_commit: true } : safeParams, limitMs);
+          const rawResult = await client.call(method, deferred ? { ...safeParams, defer_commit: true } : safeParams, limitMs);
+          const result = method === "export_transcript" ? normalizeExportTranscriptResult(rawResult) : rawResult;
           if (!deferred) return result;
           const { commit_token: token, ...shown } = result as { commit_token?: string };
           if (typeof token !== "string") throw new Error(`the daemon's ${method} answer has no commit_token`);

@@ -19,6 +19,7 @@ import { DaemonRoute, requestScope, type Caller, type RequestScope } from "./cal
 import { logEvent, type LogFn } from "./log.js";
 import { McpHttpConfigError, isLoopbackHost } from "./http-config.js";
 import { ToolsFileError, collectToolNames, registerTools, resolveAllowedTools } from "./tool-allowlist.js";
+import type { Operation } from "./v2.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { AgentGuardError, guardProxy, resolvePermittedAgents } from "./agent-guard.js";
 import express from "express";
@@ -49,6 +50,8 @@ export interface McpHttpOptions {
   maxSessions?: number;
   /** Close a 2025-era session with no open stream and no call in flight after this long (default 120 s). */
   streamIdleMs?: number;
+  /** Override the registered web operations (defaults to WEB_OPERATIONS). */
+  operations?: readonly Operation[];
   log?: LogFn;
 }
 
@@ -93,7 +96,7 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
     throw new McpHttpConfigError("insecure_bind", `refusing to listen on ${opts.host} without TLS; pass --tls-cert/--tls-key, or bind to 127.0.0.1 and put your own TLS in front.`);
   }
 
-  const allNames = collectToolNames();
+  const allNames = collectToolNames(opts.operations);
   let allowed: Set<string>;
   try {
     allowed = resolveAllowedTools(allNames, opts.toolsFileText);
@@ -208,7 +211,7 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
       { name: "cello", version: opts.version },
       { instructions: SERVER_INSTRUCTIONS },
     );
-    registerTools(server, allowed, guardProxy(route.proxy(), permitted, log), caller);
+    registerTools(server, allowed, guardProxy(route.proxy(), permitted, log), caller, opts.operations);
     return server;
   }
 
