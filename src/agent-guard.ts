@@ -5,7 +5,10 @@
  */
 import type { ToolProxy } from "./call-proxy.js";
 import { logEvent, type LogFn } from "./log.js";
-import { DaemonRefused } from "./v2.js";
+import { DaemonRefused, OPERATIONS } from "./v2.js";
+
+/** Operations that act on a specific agent (e.g. export_transcript, send); agentless ops like verify_seal are excluded. */
+const SCOPED_METHODS: ReadonlySet<string> = new Set(OPERATIONS.filter((op) => op.scoped).map((op) => op.method));
 
 export type AgentGuardReason = "agents_empty" | "agent_unknown";
 
@@ -56,8 +59,10 @@ export function guardProxy(inner: ToolProxy, permitted: ReadonlySet<string> | "a
       // A new agent could never be on a list fixed at startup.
       if (method === "create_agent") return refuse(String(params["name"]), method);
       const asked = params["agent"];
-      if (asked !== undefined) {
-        if (typeof asked !== "string") return refuse(String(asked), method);
+      if (asked === undefined) {
+        if (SCOPED_METHODS.has(method)) return refuse("", method);
+      } else {
+        if (typeof asked !== "string" || asked === "") return refuse(String(asked), method);
         const matches = (await roster(inner)).filter((a) => a.name === asked || a.agent_id === asked.toLowerCase());
         if (matches.length === 0 || matches.some((a) => !permitted.has(a.agent_id))) return refuse(asked, method);
       }

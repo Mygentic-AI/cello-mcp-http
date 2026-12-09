@@ -37,6 +37,7 @@ const paths = await load<typeof PathsModule>("./paths", ["socketPath"]);
 export const CLIENT = { dir: found.dir, version: found.version, source: found.source } as const;
 
 export type Operation = OperationsModule.Operation;
+export type Param = OperationsModule.Param;
 export const { OPERATIONS } = operations;
 
 export type DaemonGone = IpcModule.DaemonGone;

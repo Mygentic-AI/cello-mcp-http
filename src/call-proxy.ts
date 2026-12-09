@@ -33,6 +33,56 @@ export const requestScope = new AsyncLocalStorage<RequestScope>();
 
 const COUNTED_READS: ReadonlySet<string> = new Set(["receive", "channel_read"]);
 
+export const MAX_INLINE_JSON_BYTES = 2 * 1024 * 1024;
+const VERIFY_INLINE_METHODS: ReadonlySet<string> = new Set(["verify_seal", "verify_transcript"]);
+
+/**
+ * Defense-in-depth boundary for inline-only HTTP operations.
+ * Rejects file-path arguments on verify tools and export_transcript, enforces the 2 MiB cap on
+ * inline verification JSON, and forces inline: true on export_transcript.
+ */
+export function enforceInlineParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+  if (VERIFY_INLINE_METHODS.has(method)) {
+    if ("file" in params && params["file"] !== undefined) {
+      throw new DaemonRefused(
+        "bad_argument",
+        `Reading files from disk with file is not allowed over HTTP for ${method}. Pass inline json instead.`,
+      );
+    }
+    const json = params["json"];
+    if (typeof json !== "string" || json.trim() === "") {
+      throw new DaemonRefused("bad_argument", `${method} requires a non-empty JSON string in json.`);
+    }
+    if (Buffer.byteLength(json, "utf8") > MAX_INLINE_JSON_BYTES) {
+      throw new DaemonRefused("bad_argument", `json exceeds the ${MAX_INLINE_JSON_BYTES} byte limit.`);
+    }
+    const { file: _droppedFile, ...rest } = params;
+    return { ...rest, json };
+  }
+
+  if (method === "export_transcript") {
+    if ("out" in params && params["out"] !== undefined) {
+      throw new DaemonRefused(
+        "bad_argument",
+        "Writing to a file path with out is not allowed over HTTP. Export inline instead.",
+      );
+    }
+    if (params["inline"] === false) {
+      throw new DaemonRefused(
+        "bad_argument",
+        "inline: false is not allowed over HTTP. Transcript exports over HTTP are always inline.",
+      );
+    }
+    if (params["inline"] !== undefined && typeof params["inline"] !== "boolean") {
+      throw new DaemonRefused("bad_argument", "inline must be true when provided over HTTP.");
+    }
+    const { out: _droppedOut, ...rest } = params;
+    return { ...rest, inline: true };
+  }
+
+  return params;
+}
+
 export class DaemonRoute {
   readonly #socketPath: string;
   readonly #log: LogFn;
@@ -47,6 +97,7 @@ export class DaemonRoute {
   proxy(): ToolProxy {
     return {
       call: async (method, params, limitMs) => {
+        const safeParams = enforceInlineParams(method, params);
         const scope = requestScope.getStore();
         await this.#commits;
         if (scope?.signal.aborted) throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
@@ -55,12 +106,12 @@ export class DaemonRoute {
         scope?.signal.addEventListener("abort", hangUp, { once: true });
         try {
           const deferred = COUNTED_READS.has(method) && scope !== undefined;
-          const result = await client.call(method, deferred ? { ...params, defer_commit: true } : params, limitMs);
+          const result = await client.call(method, deferred ? { ...safeParams, defer_commit: true } : safeParams, limitMs);
           if (!deferred) return result;
           const { commit_token: token, ...shown } = result as { commit_token?: string };
           if (typeof token !== "string") throw new Error(`the daemon's ${method} answer has no commit_token`);
           if (scope.signal.aborted) this.#log("mcp.http.read.uncommitted", { reason: "caller_gone" });
-          else scope.commits.push({ agent: params["agent"] as string, token });
+          else scope.commits.push({ agent: safeParams["agent"] as string, token });
           return shown;
         } finally {
           scope?.signal.removeEventListener("abort", hangUp);

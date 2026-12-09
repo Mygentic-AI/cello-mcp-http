@@ -155,8 +155,8 @@ test("a client with no token is refused and pointed at sign-in; two apps sign in
   assert.match(client.getInstructions() ?? "", /cello_wait/);
   assert.doesNotMatch(client.getInstructions() ?? "", /cello_await_session|cello_session_id|cello_sealed_receipt/);
   await client.close();
-  for (const name of ["cello_use_agent", "cello_send", "cello_wait", "cello_receive", "cello_seal"]) assert.ok(tools.includes(name), name);
-  for (const name of ["cello_screening", "cello_retire", "cello_commit_read", "cello_export_transcript", "cello_verify_seal"]) assert.ok(!tools.includes(name), name);
+  for (const name of ["cello_use_agent", "cello_send", "cello_wait", "cello_receive", "cello_seal", "cello_export_transcript", "cello_verify_seal", "cello_verify_transcript"]) assert.ok(tools.includes(name), name);
+  for (const name of ["cello_screening", "cello_retire", "cello_commit_read"]) assert.ok(!tools.includes(name), name);
   const schema = (await (async () => { const c = await chatgpt.session(); const t = await c.listTools(); await c.close(); return t; })()).tools.find((t) => t.name === "cello_receive");
   assert.ok(!("defer_commit" in (schema?.inputSchema.properties ?? {})), "a model never sees the commit plumbing");
 });

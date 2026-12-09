@@ -174,8 +174,9 @@ One tool name per line.
   client's own operations table, so they can't drift from its command line.
 - A name the endpoint does not know stops startup, and the error names it.
 - A file you give is followed exactly.
-- **With no file**, every tool is exposed, except those that read or write a file path on this machine
-  (`cello_export_transcript`, `cello_verify_seal`, `cello_verify_transcript`), which never are. `cello_config_set`, `cello_settings_set`
+- **With no file**, every tool is exposed. `cello_export_transcript`, `cello_verify_seal`, and
+  `cello_verify_transcript` run strictly in inline JSON mode over HTTP and never read or write file
+  paths on this machine. `cello_config_set`, `cello_settings_set`
   and `cello_contact_set_tier` change how reachable your agent is and how
   the security layer behaves; to keep them at your own terminal, exclude them as in the example
   above. A hosted agent has no terminal, so there they are exposed.
