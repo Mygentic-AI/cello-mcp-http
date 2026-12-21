@@ -81,8 +81,11 @@ try {
     streamIdleMs: args.idleTimeoutS * 1000,
   });
 
+  let stopping = false;
   const stop = (): void => {
-    void handle.close().finally(() => process.exit(0));
+    if (stopping) return;
+    stopping = true;
+    void handle.close(10_000).finally(() => process.exit(0));
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);

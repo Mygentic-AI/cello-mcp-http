@@ -58,7 +58,7 @@ export interface McpHttpOptions {
 export interface McpHttpHandle {
   url: string;
   port: number;
-  close(): Promise<void>;
+  close(drainMs?: number): Promise<void>;
 }
 
 
@@ -413,11 +413,21 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
   return {
     url,
     port,
-    async close() {
+    async close(drainMs = 0) {
       clearInterval(sweeper);
+      const closed = new Promise<void>((r) => httpServer.close(() => r()));
+      if (drainMs > 0) {
+        for (const s of [...sessions.values()]) {
+          if (s.inFlight === 0) closeSession(s, "shutdown");
+        }
+        await Promise.race([
+          closed,
+          new Promise<void>((r) => setTimeout(r, drainMs)),
+        ]);
+      }
       for (const s of [...sessions.values()]) closeSession(s, "shutdown");
       httpServer.closeAllConnections();
-      await new Promise<void>((r) => httpServer.close(() => r()));
+      await closed;
     },
   };
 }
