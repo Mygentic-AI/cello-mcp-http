@@ -275,7 +275,14 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
 
   const modern = toNodeHandler(createMcpHandler((ctx) => buildServer(callerOf(ctx.authInfo)), { legacy: "reject" }));
 
+  let closing = false;
+  let closingPromise: Promise<void> | undefined;
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (closing) {
+      send(res, 503, { ok: false, reason: "shutting_down", guidance: "The endpoint is restarting; retry shortly." }, { connection: "close" });
+      return;
+    }
     const caller = await authorized(req.headers["authorization"]);
     if (caller === null) {
       log("mcp.http.auth.refused", { method: req.method, path: new URL(req.url ?? "/", "http://x").pathname, bearer: req.headers["authorization"] !== undefined, remote: req.socket.remoteAddress });
@@ -342,11 +349,24 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
           starting--;
         }
       }
+      if (res.closed || res.destroyed) return;
       const session = s;
       session.inFlight++;
       session.lastUsed = Date.now();
-      res.on("close", () => { session.inFlight--; session.lastUsed = Date.now(); });
-      await inScope(caller, res, { era: "legacy", kind: session.streamOpen ? "stream" : "stateless", ...record }, () => session.transport.handleRequest(req, res, parsed));
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        session.inFlight = Math.max(0, session.inFlight - 1);
+        session.lastUsed = Date.now();
+        if (closing && session.inFlight === 0) closeSession(session, "shutdown");
+      };
+      res.once("close", release);
+      try {
+        await inScope(caller, res, { era: "legacy", kind: session.streamOpen ? "stream" : "stateless", ...record }, () => session.transport.handleRequest(req, res, parsed));
+      } finally {
+        release();
+      }
       return;
     }
 
@@ -370,6 +390,9 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
   }
 
   const listener = (req: IncomingMessage, res: ServerResponse): void => {
+    res.once("finish", () => {
+      if (closing) httpServer.closeIdleConnections();
+    });
     handle(req, res).catch((err: unknown) => {
       log("mcp.http.request.failed", { error: err instanceof Error ? err.message : String(err) });
       if (!res.headersSent) send(res, 500, { ok: false, reason: "internal_error", guidance: "The endpoint failed handling this request; see its log." });
@@ -413,21 +436,36 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
   return {
     url,
     port,
-    async close(drainMs = 0) {
-      clearInterval(sweeper);
-      const closed = new Promise<void>((r) => httpServer.close(() => r()));
-      if (drainMs > 0) {
-        for (const s of [...sessions.values()]) {
-          if (s.inFlight === 0) closeSession(s, "shutdown");
+    close(drainMs = 0) {
+      if (closingPromise) return closingPromise;
+      closing = true;
+      closingPromise = (async () => {
+        clearInterval(sweeper);
+        const closed = new Promise<void>((r) => httpServer.close(() => r()));
+        if (drainMs > 0) {
+          for (const s of [...sessions.values()]) {
+            if (s.inFlight === 0) closeSession(s, "shutdown");
+          }
+          httpServer.closeIdleConnections();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              closed,
+              new Promise<void>((r) => {
+                timer = setTimeout(r, drainMs);
+                timer.unref();
+              }),
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
         }
-        await Promise.race([
-          closed,
-          new Promise<void>((r) => setTimeout(r, drainMs)),
-        ]);
-      }
-      for (const s of [...sessions.values()]) closeSession(s, "shutdown");
-      httpServer.closeAllConnections();
-      await closed;
+        for (const s of [...sessions.values()]) closeSession(s, "shutdown");
+        httpServer.closeAllConnections();
+        await closed;
+        await route.flush(drainMs > 0 ? Math.min(drainMs, 2000) : 0);
+      })();
+      return closingPromise;
     },
   };
 }

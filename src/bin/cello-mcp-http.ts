@@ -82,10 +82,18 @@ try {
   });
 
   let stopping = false;
-  const stop = (): void => {
-    if (stopping) return;
+  const stop = (sig: NodeJS.Signals): void => {
+    if (stopping) {
+      process.exit(sig === "SIGINT" ? 130 : 143);
+    }
     stopping = true;
-    void handle.close(10_000).finally(() => process.exit(0));
+    handle.close(10_000).then(
+      () => process.exit(0),
+      (err: unknown) => {
+        logEvent("mcp.http.shutdown.failed", { error: err instanceof Error ? err.message : String(err) });
+        process.exit(1);
+      },
+    );
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
