@@ -118,15 +118,68 @@ export function normalizeExportTranscriptResult(result: unknown): unknown {
   return result;
 }
 
+export interface DaemonRouteOptions {
+  /** Max time to wait for a restarting daemon socket before failing (ms). Default: 3000. */
+  connectRetryMs?: number;
+  /** Interval between reconnect probes (ms). Default: 150. */
+  connectRetryIntervalMs?: number;
+  /** Optional connector override for deterministic testing. */
+  connect?: (socketPath: string) => Promise<IpcClient>;
+}
+
+function isTransientConnectError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === "DaemonGone") return true;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "ECONNREFUSED") return true;
+  const causeCode = (err.cause as NodeJS.ErrnoException | undefined)?.code;
+  return causeCode === "ENOENT" || causeCode === "ECONNREFUSED";
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class DaemonRoute {
   readonly #socketPath: string;
   readonly #log: LogFn;
+  readonly #connectRetryMs: number;
+  readonly #connectRetryIntervalMs: number;
+  readonly #connect: (socketPath: string) => Promise<IpcClient>;
   // A later call waits for commits already under way, so "more": true can't return the same page again.
   #commits: Promise<void> = Promise.resolve();
 
-  constructor(socketPath: string, log: LogFn) {
+  constructor(socketPath: string, log: LogFn, options: DaemonRouteOptions = {}) {
     this.#socketPath = socketPath;
     this.#log = log;
+    this.#connectRetryMs = options.connectRetryMs ?? 3000;
+    this.#connectRetryIntervalMs = options.connectRetryIntervalMs ?? 150;
+    this.#connect = options.connect ?? ((p) => IpcClient.connect(p));
+  }
+
+  async #connectWithRetry(signal?: AbortSignal): Promise<IpcClient> {
+    const deadline = Date.now() + this.#connectRetryMs;
+    for (;;) {
+      if (signal?.aborted) throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
+      try {
+        return await this.#connect(this.#socketPath);
+      } catch (err: unknown) {
+        if (!isTransientConnectError(err) || Date.now() >= deadline) throw err;
+        const remaining = deadline - Date.now();
+        await sleepWithAbort(Math.min(this.#connectRetryIntervalMs, Math.max(0, remaining)), signal);
+      }
+    }
   }
 
   proxy(): ToolProxy {
@@ -136,7 +189,7 @@ export class DaemonRoute {
         const scope = requestScope.getStore();
         await this.#commits;
         if (scope?.signal.aborted) throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
-        const client = await IpcClient.connect(this.#socketPath);
+        const client = await this.#connectWithRetry(scope?.signal);
         const hangUp = (): void => client.close();
         scope?.signal.addEventListener("abort", hangUp, { once: true });
         try {
@@ -163,7 +216,7 @@ export class DaemonRoute {
     this.#commits = this.#commits.then(async () => {
       let client: IpcClient | undefined;
       try {
-        client = await IpcClient.connect(this.#socketPath);
+        client = await this.#connectWithRetry();
         for (const { agent, token } of commits) await client.call("commit_read", { agent, token, caller: caller.id });
       } catch (err: unknown) {
         this.#log("mcp.http.read.commit_failed", { reason: err instanceof Error ? err.message : String(err), impact: "these messages stay unread and the next read returns them" });
