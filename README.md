@@ -367,9 +367,13 @@ multiplexer while you are trying it out.
 - **Change the agents or tools.** Edit the flag or the tools file and restart. Existing MCP sessions end
   with the process.
 - **Upgrade.** The tools come from the CELLO client installed on the machine, loaded once at startup.
-  After upgrading the CELLO client and restarting its daemon, restart the endpoint so it loads the
+  When `@cello-protocol/mcp-http` is installed globally beside `@cello-protocol/cli`, the daemon's
+  signed auto-updater also updates this package when a newer release ships. During a daemon upgrade
+  restart, the endpoint retries transient daemon socket connections automatically so brief (~1s)
+  restarts do not fail in-flight tool calls. Restart the endpoint after upgrading so it loads the
   matching tool set.
-- **Stop it.** `SIGINT` or `SIGTERM` closes it cleanly.
+- **Stop it.** `SIGINT` or `SIGTERM` drains in-flight HTTP requests gracefully (up to 10 seconds)
+  and flushes pending read commits before exiting. Send a second signal to exit immediately.
 
 The endpoint emits structured log events. The ones to know: `mcp.http.config.invalid` (startup
 refused, with the reason) and `mcp.http.oauth.pairing.refused` (a wrong, expired or missing pairing
