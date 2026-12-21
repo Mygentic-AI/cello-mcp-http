@@ -10,21 +10,21 @@ describe("startMcpHttpServer graceful drain", () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-http-drain-"));
     const sock = join(dir, "daemon.sock");
     let releaseDaemonReply!: () => void;
-    const daemonReceived = new Promise<void>((resolve) => {
-      const srv = createNetServer((socket) => {
-        socket.on("data", (chunk) => {
-          const line = chunk.toString("utf8").trim();
-          if (!line) return;
-          const req = JSON.parse(line) as { id: number };
-          resolve();
-          releaseDaemonReply = () => {
-            socket.write(`${JSON.stringify({ id: req.id, ok: true, result: { pid: 123 } })}\n`);
-          };
-        });
+    let resolveDaemonReceived!: () => void;
+    const daemonReceived = new Promise<void>((resolve) => { resolveDaemonReceived = resolve; });
+    const srv = createNetServer((socket) => {
+      socket.on("data", (chunk) => {
+        const line = chunk.toString("utf8").trim();
+        if (!line) return;
+        const req = JSON.parse(line) as { id: number };
+        resolveDaemonReceived();
+        releaseDaemonReply = () => {
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result: { pid: 123 } })}\n`);
+        };
       });
-      srv.listen(sock);
-      srv.unref();
     });
+    await new Promise<void>((resolve) => srv.listen(sock, resolve));
+    srv.unref();
 
     const handle = await startMcpHttpServer({
       socketPath: sock,

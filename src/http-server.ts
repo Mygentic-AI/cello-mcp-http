@@ -391,7 +391,7 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
 
   const listener = (req: IncomingMessage, res: ServerResponse): void => {
     res.once("finish", () => {
-      if (closing) httpServer.closeIdleConnections();
+      if (closing) setImmediate(() => httpServer.closeIdleConnections());
     });
     handle(req, res).catch((err: unknown) => {
       log("mcp.http.request.failed", { error: err instanceof Error ? err.message : String(err) });
