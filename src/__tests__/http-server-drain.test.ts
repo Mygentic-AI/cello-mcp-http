@@ -36,12 +36,13 @@ describe("startMcpHttpServer graceful drain", () => {
     });
 
     try {
-      const reqPromise = fetch(`${handle.url}/mcp`, {
+      const reqPromise = fetch(handle.url, {
         method: "POST",
         headers: {
           authorization: "Bearer secret-token",
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2026-07-28",
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -61,6 +62,7 @@ describe("startMcpHttpServer graceful drain", () => {
 
       const res = await reqPromise;
       expect(res.status).toBe(200);
+      await res.text();
       await closePromise;
       // Must close promptly once the in-flight request completes (well below 5000ms drainMs).
       expect(Date.now() - closeStart).toBeLessThan(1500);
