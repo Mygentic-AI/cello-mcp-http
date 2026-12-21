@@ -6,19 +6,20 @@ import { startMcpHttpServer } from "../http-server.js";
 import { fakeDaemon } from "./helpers/fake-daemon.js";
 
 const TOKEN = "t".repeat(40);
+const LEGACY = "2025-06-18";
 
 describe("startMcpHttpServer graceful drain", () => {
-  it("drains an in-flight keep-alive request, rejects new requests with 503, and closes promptly before drainMs", async () => {
+  it("drains an in-flight keep-alive request and closes promptly before drainMs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-http-drain-"));
     const fake = await fakeDaemon(dir);
     let releaseDaemonReply!: () => void;
     let resolveDaemonReceived!: () => void;
     const daemonReceived = new Promise<void>((resolve) => { resolveDaemonReceived = resolve; });
     fake.respond = async (method) => {
-      if (method === "agents") {
+      if (method === "status") {
         resolveDaemonReceived();
         await new Promise<void>((resolve) => { releaseDaemonReply = resolve; });
-        return { agents: fake.roster };
+        return { pid: 123, connected: true };
       }
       return undefined;
     };
@@ -33,20 +34,39 @@ describe("startMcpHttpServer graceful drain", () => {
     });
 
     try {
-      const headers = {
+      const baseHeaders = {
         authorization: `Bearer ${TOKEN}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
-        "mcp-protocol-version": "2026-07-28",
       };
-      const reqPromise = fetch(handle.url, {
+      const initRes = await fetch(handle.url, {
         method: "POST",
-        headers,
+        headers: baseHeaders,
         body: JSON.stringify({
           jsonrpc: "2.0",
           id: 1,
+          method: "initialize",
+          params: { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: "drain-test", version: "0" } },
+        }),
+      });
+      expect(initRes.status).toBe(200);
+      await initRes.text();
+      const sid = initRes.headers.get("mcp-session-id")!;
+      const sessionHeaders = { ...baseHeaders, "mcp-session-id": sid, "mcp-protocol-version": LEGACY };
+      await (await fetch(handle.url, {
+        method: "POST",
+        headers: sessionHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      })).text();
+
+      const reqPromise = fetch(handle.url, {
+        method: "POST",
+        headers: sessionHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
           method: "tools/call",
-          params: { name: "cello_agents", arguments: {} },
+          params: { name: "cello_status", arguments: {} },
         }),
       });
 
