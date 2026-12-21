@@ -157,14 +157,15 @@ export class DaemonRoute {
   readonly #connectRetryMs: number;
   readonly #connectRetryIntervalMs: number;
   readonly #connect: (socketPath: string) => Promise<IpcClient>;
+  readonly #shutdownController = new AbortController();
   // A later call waits for commits already under way, so "more": true can't return the same page again.
   #commits: Promise<void> = Promise.resolve();
 
   constructor(socketPath: string, log: LogFn, options: DaemonRouteOptions = {}) {
     this.#socketPath = socketPath;
     this.#log = log;
-    this.#connectRetryMs = options.connectRetryMs ?? 3000;
-    this.#connectRetryIntervalMs = options.connectRetryIntervalMs ?? 150;
+    this.#connectRetryMs = Math.max(0, options.connectRetryMs ?? 3000);
+    this.#connectRetryIntervalMs = Math.max(1, options.connectRetryIntervalMs ?? 150);
     this.#connect = options.connect ?? ((p) => IpcClient.connect(p));
   }
 
@@ -173,12 +174,57 @@ export class DaemonRoute {
     for (;;) {
       if (signal?.aborted) throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
       try {
-        return await this.#connect(this.#socketPath);
+        const client = await this.#connect(this.#socketPath);
+        if (signal?.aborted) {
+          client.close();
+          throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
+        }
+        return client;
       } catch (err: unknown) {
-        if (!isTransientConnectError(err) || Date.now() >= deadline) throw err;
         const remaining = deadline - Date.now();
-        await sleepWithAbort(Math.min(this.#connectRetryIntervalMs, Math.max(0, remaining)), signal);
+        if (!isTransientConnectError(err) || remaining <= 0) throw err;
+        await sleepWithAbort(Math.min(this.#connectRetryIntervalMs, remaining), signal);
       }
+    }
+  }
+
+  async #waitForCommits(signal?: AbortSignal): Promise<void> {
+    if (!signal) {
+      await this.#commits;
+      return;
+    }
+    if (signal.aborted) throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => reject(new DaemonRefused("caller_gone", "The request was closed before the call ran."));
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.#commits.finally(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
+  }
+
+  /** Await pending read commits during graceful shutdown; aborts stalled retries after timeoutMs. */
+  async flush(timeoutMs = 0): Promise<void> {
+    if (timeoutMs <= 0) {
+      this.#shutdownController.abort();
+      await this.#commits;
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.#commits,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            this.#shutdownController.abort();
+            resolve();
+          }, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -187,7 +233,7 @@ export class DaemonRoute {
       call: async (method, params, limitMs) => {
         const safeParams = enforceInlineParams(method, params);
         const scope = requestScope.getStore();
-        await this.#commits;
+        await this.#waitForCommits(scope?.signal);
         if (scope?.signal.aborted) throw new DaemonRefused("caller_gone", "The request was closed before the call ran.");
         const client = await this.#connectWithRetry(scope?.signal);
         const hangUp = (): void => client.close();
@@ -216,7 +262,7 @@ export class DaemonRoute {
     this.#commits = this.#commits.then(async () => {
       let client: IpcClient | undefined;
       try {
-        client = await this.#connectWithRetry();
+        client = await this.#connectWithRetry(this.#shutdownController.signal);
         for (const { agent, token } of commits) await client.call("commit_read", { agent, token, caller: caller.id });
       } catch (err: unknown) {
         this.#log("mcp.http.read.commit_failed", { reason: err instanceof Error ? err.message : String(err), impact: "these messages stay unread and the next read returns them" });
