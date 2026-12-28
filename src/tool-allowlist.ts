@@ -29,6 +29,11 @@ const VERIFY_TRANSCRIPT_DESCRIPTION =
 const EXPORT_TRANSCRIPT_DESCRIPTION =
   "Export a verifiable transcript inline as JSON that lets anyone check what was passed in a session: a seal, the signed entries and acks it covers, the session's salt, and the plaintext of the positions you choose. IT HOLDS THE PLAINTEXT OF WHAT YOU REVEAL, so anyone you give it to can read those messages. You must choose: reveal names positions, all shows everything, and nothing is revealed by default. Hidden positions still show their author, kind and time. It reads your own record, so it needs no server, doesn't count as reading and needs no hold, but it needs a seal: if none covers what you asked for, it fails and says what to run. Over HTTP this always returns the verifiable transcript JSON directly in the response payload and never writes a file to disk. It shows that these messages were passed, never that they're true or agreed.";
 
+type RichOperation = Operation & {
+  title?: string;
+  annotations?: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
+};
+
 /** Adapts an operation from the CLI table for HTTP MCP exposure (strips host file path parameters). */
 export function adaptWebOperation(op: Operation): Operation {
   if (op.method === "verify_seal" || op.method === "verify_transcript") {
@@ -58,11 +63,15 @@ export function adaptWebOperation(op: Operation): Operation {
     const params = sessionIdx === -1
       ? [inlineParam, ...withoutOut]
       : [...withoutOut.slice(0, sessionIdx + 1), inlineParam, ...withoutOut.slice(sessionIdx + 1)];
+    const rich = op as RichOperation;
     return {
       ...op,
+      ...(rich.annotations
+        ? { annotations: { ...rich.annotations, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }
+        : {}),
       description: EXPORT_TRANSCRIPT_DESCRIPTION,
       params,
-    };
+    } as Operation;
   }
   return op;
 }
@@ -126,7 +135,13 @@ export function resolveAllowedTools(all: readonly string[], fileText: string | u
   return allowed;
 }
 
-type V2Server = { registerTool(name: string, config: { description?: string; inputSchema?: unknown }, cb: (args: Record<string, unknown>) => unknown): unknown };
+type V2Server = {
+  registerTool(
+    name: string,
+    config: { title?: string; description?: string; inputSchema?: unknown; annotations?: Record<string, boolean> },
+    cb: (args: Record<string, unknown>) => unknown,
+  ): unknown;
+};
 
 /** Declares the allowed tools on one server. The rest don't exist on it. */
 export function registerTools(
@@ -144,9 +159,19 @@ export function registerTools(
       rawShape["inline"] = (inlineDesc ? z.literal(true).describe(inlineDesc) : z.literal(true)).optional();
     }
     const schema = INLINE_ONLY_METHODS.has(op.method) ? z.strictObject(rawShape) : rawShape;
-    (server as V2Server).registerTool(op.tool, { description: op.description, inputSchema: schema }, (given) => {
-      const args = op.method === "wait" ? { timeout_seconds: WEB_WAIT_SECONDS, ...given } : (given ?? {});
-      return asResult(() => proxy.call(op.method, toolParams(args, caller.id), callLimitMs(op, args)));
-    });
+    const rich = op as RichOperation;
+    (server as V2Server).registerTool(
+      op.tool,
+      {
+        ...(rich.title ? { title: rich.title } : {}),
+        description: op.description,
+        inputSchema: schema,
+        ...(rich.annotations ? { annotations: rich.annotations } : {}),
+      },
+      (given) => {
+        const args = op.method === "wait" ? { timeout_seconds: WEB_WAIT_SECONDS, ...given } : (given ?? {});
+        return asResult(() => proxy.call(op.method, toolParams(args, caller.id), callLimitMs(op, args)));
+      },
+    );
   }
 }
