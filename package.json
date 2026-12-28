@@ -1,7 +1,7 @@
 {
   "name": "@cello-protocol/mcp-http",
   "mcpName": "io.github.Mygentic-AI/cello",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "license": "MIT",
   "description": "The CELLO MCP tools over Streamable HTTP, in front of your own local CELLO daemon, behind a bearer token and agent and tool allowlists.",
   "type": "module",
