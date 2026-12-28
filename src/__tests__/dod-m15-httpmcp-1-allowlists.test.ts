@@ -75,7 +75,7 @@ describe("082 tool allowlist", () => {
     expect((err as ToolsFileError).reason).toBe("empty_set");
   });
 
-  it("forwards MCP title and annotations onto HTTP registerTool and marks inline export_transcript readOnlyHint", () => {
+  it("forwards MCP title and annotations across adapted inline and pass-through HTTP tools", () => {
     const registered = new Map<string, Record<string, unknown>>();
     const fakeServer = {
       registerTool(name: string, config: Record<string, unknown>) {
@@ -83,30 +83,62 @@ describe("082 tool allowlist", () => {
       },
     };
     const fakeProxy: ToolProxy = { call: async () => ({ ok: true }) };
-    const sampleOp = {
-      command: "export-transcript",
-      tool: "cello_export_transcript",
-      method: "export_transcript",
-      group: "Conversations",
-      title: "Export Selectively Revealed Verifiable Transcript",
-      summary: "export",
-      description: "export",
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      params: [{ name: "session_id", kind: "string" as const, required: true, description: "Session id" }],
-      scoped: true,
-      acts: false,
-      personOnly: false,
-    };
-    const adapted = adaptWebOperation(sampleOp);
-    registerTools(fakeServer, new Set(["cello_export_transcript"]), fakeProxy, { kind: "bearer", id: "t1" }, [adapted]);
-    const cfg = registered.get("cello_export_transcript");
-    expect(cfg?.["title"]).toBe("Export Selectively Revealed Verifiable Transcript");
-    expect(cfg?.["annotations"]).toEqual({
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    });
+    const sampleOps = [
+      {
+        command: "export-transcript",
+        tool: "cello_export_transcript",
+        method: "export_transcript",
+        group: "Conversations",
+        title: "Export Selectively Revealed Verifiable Transcript",
+        summary: "export",
+        description: "export",
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        params: [{ name: "session_id", kind: "string" as const, required: true, description: "Session id" }],
+        scoped: true,
+        acts: false,
+      },
+      {
+        command: "verify-seal",
+        tool: "cello_verify_seal",
+        method: "verify_seal",
+        group: "Conversations",
+        title: "Verify Session Attestation Seal Offline",
+        summary: "verify",
+        description: "verify",
+        params: [{ name: "seal_key", kind: "string" as const, required: true, description: "Seal key" }],
+        scoped: false,
+        acts: false,
+      },
+      {
+        command: "agents",
+        tool: "cello_agents",
+        method: "agents",
+        group: "Agents",
+        title: "List Local Agents and Unread Counts",
+        summary: "agents",
+        description: "agents",
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        params: [],
+        scoped: false,
+        acts: false,
+      },
+    ].map((op) => adaptWebOperation(op));
+
+    registerTools(
+      fakeServer,
+      new Set(["cello_export_transcript", "cello_verify_seal", "cello_agents"]),
+      fakeProxy,
+      { id: "t1", label: "test" },
+      sampleOps,
+    );
+
+    const expectedReadOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+    expect(registered.get("cello_export_transcript")?.["title"]).toBe("Export Selectively Revealed Verifiable Transcript");
+    expect(registered.get("cello_export_transcript")?.["annotations"]).toEqual(expectedReadOnly);
+    expect(registered.get("cello_verify_seal")?.["title"]).toBe("Verify Session Attestation Seal Offline");
+    expect(registered.get("cello_verify_seal")?.["annotations"]).toEqual(expectedReadOnly);
+    expect(registered.get("cello_agents")?.["title"]).toBe("List Local Agents and Unread Counts");
+    expect(registered.get("cello_agents")?.["annotations"]).toEqual(expectedReadOnly);
   });
 });
 
