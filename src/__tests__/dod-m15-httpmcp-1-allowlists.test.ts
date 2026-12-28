@@ -10,7 +10,9 @@ import { describe, it, expect, vi } from "vitest";
 import {
   DEFAULT_DENIED_TOOLS,
   ToolsFileError,
+  adaptWebOperation,
   collectToolNames,
+  registerTools,
   resolveAllowedTools,
 } from "../tool-allowlist.js";
 import { guardProxy, resolvePermittedAgents } from "../agent-guard.js";
@@ -71,6 +73,40 @@ describe("082 tool allowlist", () => {
       err = e;
     }
     expect((err as ToolsFileError).reason).toBe("empty_set");
+  });
+
+  it("forwards MCP title and annotations onto HTTP registerTool and marks inline export_transcript readOnlyHint", () => {
+    const registered = new Map<string, Record<string, unknown>>();
+    const fakeServer = {
+      registerTool(name: string, config: Record<string, unknown>) {
+        registered.set(name, config);
+      },
+    };
+    const fakeProxy: ToolProxy = { call: async () => ({ ok: true }) };
+    const sampleOp = {
+      command: "export-transcript",
+      tool: "cello_export_transcript",
+      method: "export_transcript",
+      group: "Conversations",
+      title: "Export Selectively Revealed Verifiable Transcript",
+      summary: "export",
+      description: "export",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      params: [{ name: "session_id", kind: "string" as const, required: true, description: "Session id" }],
+      scoped: true,
+      acts: false,
+      personOnly: false,
+    };
+    const adapted = adaptWebOperation(sampleOp);
+    registerTools(fakeServer, new Set(["cello_export_transcript"]), fakeProxy, { kind: "bearer", id: "t1" }, [adapted]);
+    const cfg = registered.get("cello_export_transcript");
+    expect(cfg?.["title"]).toBe("Export Selectively Revealed Verifiable Transcript");
+    expect(cfg?.["annotations"]).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
   });
 });
 
