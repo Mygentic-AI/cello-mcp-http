@@ -48,7 +48,7 @@ beforeEach(async () => {
   base = `http://127.0.0.1:${port}`;
   handle = await startMcpHttpServer({
     socketPath: fake.path, host: "127.0.0.1", port, token: STATIC, version: "0.0.0-test",
-    toolsFileText: "cello_agents\ncello_inbox\n",
+    toolsFileText: "cello_agent_info\ncello_inbox\n",
     oauth: { publicUrl: base, stateDir },
     log: () => {},
   });
@@ -146,8 +146,8 @@ describe("O2 full flow", () => {
   it("register, authorize, pair, approve, exchange, then call tools with the access token", async () => {
     const { access } = await signIn();
     const c = await mcpWith(access);
-    expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual(["cello_agents", "cello_inbox"]);
-    const r = await c.callTool({ name: "cello_agents", arguments: {} });
+    expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual(["cello_agent_info", "cello_inbox"]);
+    const r = await c.callTool({ name: "cello_agent_info", arguments: { section: "agents" } });
     expect(JSON.parse((r.content as Array<{ text: string }>)[0]!.text)).toEqual({ agents: fake.roster });
   });
 
@@ -312,7 +312,7 @@ describe("hosted: the sign-in page points at where the operator gets a code", ()
     base = `http://127.0.0.1:${port}`;
     handle = await startMcpHttpServer({
       socketPath: fake.path, host: "127.0.0.1", port, token: STATIC, version: "0.0.0-test",
-      toolsFileText: "cello_agents\ncello_inbox\n",
+      toolsFileText: "cello_agent_info\ncello_inbox\n",
       oauth: { publicUrl: base, stateDir, codeUrl: "https://portal.example/hosted" },
       log: () => {},
     });

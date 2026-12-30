@@ -563,6 +563,7 @@ describe("end-to-end HTTP MCP wire checks for inline verify/export", () => {
       token: TOKEN,
       version: "0.0.0-test",
       agents: ["alice"],
+      legacyTools: true,
       ...(operations !== undefined ? { operations } : {}),
       log: () => {},
     });

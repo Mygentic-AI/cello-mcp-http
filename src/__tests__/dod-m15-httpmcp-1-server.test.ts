@@ -84,9 +84,9 @@ const norm = (t: Snap) => t.map((x) => ({ name: x.name, description: x.descripti
 
 describe("082 tools allowlist over the wire", () => {
   it("a tools file limits tools/list to exactly its names", async () => {
-    await setup(); await boot({ toolsFileText: "cello_agents\ncello_inbox\n" });
+    await setup(); await boot({ toolsFileText: "cello_agent_info\ncello_inbox\n" });
     const c = await connect();
-    expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual(["cello_agents", "cello_inbox"]);
+    expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual(["cello_agent_info", "cello_inbox"]);
   });
 
 

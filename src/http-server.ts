@@ -18,8 +18,16 @@ import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "
 import { DaemonRoute, requestScope, type Caller, type RequestScope } from "./call-proxy.js";
 import { logEvent, type LogFn } from "./log.js";
 import { McpHttpConfigError, isLoopbackHost } from "./http-config.js";
-import { ToolsFileError, collectToolNames, registerTools, resolveAllowedTools } from "./tool-allowlist.js";
-import type { Operation } from "./v2.js";
+import {
+  SURFACE_TOOLS,
+  ToolsFileError,
+  collectSurfaceToolNames,
+  collectToolNames,
+  registerSurfaceTools,
+  registerTools,
+  resolveAllowedTools,
+} from "./tool-allowlist.js";
+import { DaemonRefused, type McpSurfaceTool, type Operation } from "./v2.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { AgentGuardError, guardProxy, resolvePermittedAgents } from "./agent-guard.js";
 import express from "express";
@@ -50,8 +58,12 @@ export interface McpHttpOptions {
   maxSessions?: number;
   /** Close a 2025-era session with no open stream and no call in flight after this long (default 120 s). */
   streamIdleMs?: number;
-  /** Override the registered web operations (defaults to WEB_OPERATIONS). */
+  /** Override the registered legacy web operations (forces legacy mode when provided). */
   operations?: readonly Operation[];
+  /** Override the consolidated surface tools (defaults to SURFACE_TOOLS). */
+  surfaceTools?: readonly McpSurfaceTool[];
+  /** Expose the full legacy 1:1 CLI tool surface instead of the 28 consolidated tools. */
+  legacyTools?: boolean;
   log?: LogFn;
 }
 
@@ -96,7 +108,9 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
     throw new McpHttpConfigError("insecure_bind", `refusing to listen on ${opts.host} without TLS; pass --tls-cert/--tls-key, or bind to 127.0.0.1 and put your own TLS in front.`);
   }
 
-  const allNames = collectToolNames(opts.operations);
+  const useLegacy = opts.legacyTools === true || opts.operations !== undefined || (opts.surfaceTools ?? SURFACE_TOOLS).length === 0;
+  const activeSurfaceTools = opts.surfaceTools ?? SURFACE_TOOLS;
+  const allNames = useLegacy ? collectToolNames(opts.operations) : collectSurfaceToolNames(activeSurfaceTools);
   let allowed: Set<string>;
   try {
     allowed = resolveAllowedTools(allNames, opts.toolsFileText);
@@ -211,7 +225,32 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
       { name: "cello", version: opts.version },
       { instructions: SERVER_INSTRUCTIONS },
     );
-    registerTools(server, allowed, guardProxy(route.proxy(), permitted, log), caller, opts.operations);
+    const guarded = guardProxy(route.proxy(), permitted, log);
+    if (useLegacy) {
+      registerTools(server, allowed, guarded, caller, opts.operations);
+    } else {
+      const solePermitted = permitted !== "all" && permitted.size === 1 ? [...permitted][0] : undefined;
+      const defaultAgent = solePermitted
+        ? async () => solePermitted
+        : async () => {
+            const res = (await guarded.call("agents", { caller: caller.id, caller_surface: "mcp" })) as {
+              agents?: Array<{ name?: string; agent_id?: string }>;
+            };
+            const list = Array.isArray(res?.agents) ? res.agents : [];
+            if (list.length === 1) return list[0]?.agent_id ?? list[0]?.name;
+            if (list.length === 0) throw new DaemonRefused("no_agent", "No CELLO agents exist on this endpoint.");
+            const names = list.map((a) => a.name ?? a.agent_id ?? "unknown").join(", ");
+            throw new DaemonRefused(
+              "no_current_agent",
+              `Multiple agents are available (${names}). Pass agent explicitly, or call cello_agent_info with section 'agents'.`,
+            );
+          };
+      registerSurfaceTools(server, allowed, guarded, caller, {
+        tools: activeSurfaceTools,
+        omitAgent: solePermitted !== undefined,
+        defaultAgent,
+      });
+    }
     return server;
   }
 

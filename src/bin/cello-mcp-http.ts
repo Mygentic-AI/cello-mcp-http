@@ -79,6 +79,7 @@ try {
     oauth: args.publicUrl !== undefined ? { publicUrl: args.publicUrl, stateDir: args.stateDir ?? defaultStateDir, codeUrl: args.codeUrl } : undefined,
     maxSessions: args.maxSessions,
     streamIdleMs: args.idleTimeoutS * 1000,
+    legacyTools: args.legacyTools || process.env["CELLO_MCP_LEGACY"] === "1",
   });
 
   let stopping = false;

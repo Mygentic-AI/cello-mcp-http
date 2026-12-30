@@ -58,6 +58,7 @@ export interface HttpArgs {
   codeUrl?: string;
   maxSessions: number;
   idleTimeoutS: number;
+  legacyTools: boolean;
   help: boolean;
 }
 
@@ -71,6 +72,8 @@ export const HTTP_USAGE = `cello-mcp-http — the CELLO MCP tools over Streamabl
   --agents a,b,c          serve only these agents (names or agent ids; at least one; default: all)
   --tools-file <path>     tools to expose: one name per line, '*' for all, '-name' to remove
                           (default: every tool)
+  --legacy-tools          serve the full legacy 1:1 CLI tool surface instead of the 28 consolidated tools
+                          (also enabled by CELLO_MCP_LEGACY=1)
   --tls-cert <path> --tls-key <path>   serve HTTPS directly (otherwise front it with your own TLS)
   --public-url <url>      turn on OAuth sign-in for clients that can only be given a URL (the Claude
                           app); the public HTTPS origin clients use, e.g. your Tailscale Funnel URL
@@ -86,7 +89,7 @@ export const HTTP_USAGE = `cello-mcp-http — the CELLO MCP tools over Streamabl
 `;
 
 export function parseHttpArgs(argv: readonly string[]): HttpArgs {
-  const out: HttpArgs = { port: NaN, host: "127.0.0.1", maxSessions: 16, idleTimeoutS: 120, help: false };
+  const out: HttpArgs = { port: NaN, host: "127.0.0.1", maxSessions: 16, idleTimeoutS: 120, legacyTools: false, help: false };
   const positive = (flag: string, v: string | undefined): number => {
     const n = Number(v);
     if (!Number.isInteger(n) || n < 0) throw new McpHttpConfigError("bad_args", `${flag} needs a whole number, got "${v ?? ""}"`);
@@ -113,6 +116,7 @@ export function parseHttpArgs(argv: readonly string[]): HttpArgs {
       case "--code-url": out.codeUrl = v(); break;
       case "--max-sessions": out.maxSessions = positive(a, v()); break;
       case "--idle-timeout-s": out.idleTimeoutS = positive(a, v()); break;
+      case "--legacy-tools": out.legacyTools = true; break;
       default: throw new McpHttpConfigError("bad_args", `unknown option ${a}`);
     }
   }

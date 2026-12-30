@@ -46,4 +46,9 @@ export type IpcClient = IpcModule.IpcClient;
 export const { DaemonGone, DaemonRefused, IpcClient } = ipc;
 
 export const { TOOL_OPERATIONS, asResult, callLimitMs, inputSchema, toolParams } = tools;
+export type McpSurfaceTool = ToolsModule.McpSurfaceTool;
+export type McpSurfaceContext = ToolsModule.McpSurfaceContext;
+export const MCP_SURFACE_TOOLS: readonly McpSurfaceTool[] | undefined = tools.MCP_SURFACE_TOOLS;
+export const surfaceInputSchema: typeof ToolsModule.surfaceInputSchema | undefined = tools.surfaceInputSchema;
+export const dispatchSurfaceTool: typeof ToolsModule.dispatchSurfaceTool | undefined = tools.dispatchSurfaceTool;
 export const { socketPath } = paths;

@@ -8,7 +8,19 @@
 
 import { z } from "zod";
 import type { Caller, ToolProxy } from "./call-proxy.js";
-import { TOOL_OPERATIONS, asResult, callLimitMs, inputSchema, toolParams, type Operation, type Param } from "./v2.js";
+import {
+  MCP_SURFACE_TOOLS,
+  TOOL_OPERATIONS,
+  asResult,
+  callLimitMs,
+  dispatchSurfaceTool,
+  inputSchema,
+  surfaceInputSchema,
+  toolParams,
+  type McpSurfaceTool,
+  type Operation,
+  type Param,
+} from "./v2.js";
 
 /**
  * Methods that cannot be exposed over HTTP at all. Currently empty: export_transcript is always
@@ -92,6 +104,7 @@ export function buildWebOperations(ops: readonly Operation[]): Operation[] {
 }
 
 export const WEB_OPERATIONS: readonly Operation[] = buildWebOperations(TOOL_OPERATIONS);
+export const SURFACE_TOOLS: readonly McpSurfaceTool[] = MCP_SURFACE_TOOLS ?? [];
 
 /** Web clients and the proxies in front of them give up on a long call, so a wait is short unless asked. */
 const WEB_WAIT_SECONDS = 50;
@@ -109,6 +122,10 @@ export class ToolsFileError extends Error {
 
 export function collectToolNames(operations: readonly Operation[] = WEB_OPERATIONS): string[] {
   return operations.map((op) => op.tool);
+}
+
+export function collectSurfaceToolNames(tools: readonly McpSurfaceTool[] = SURFACE_TOOLS): string[] {
+  return tools.map((t) => t.tool);
 }
 
 export function resolveAllowedTools(all: readonly string[], fileText: string | undefined): Set<string> {
@@ -143,7 +160,12 @@ export function resolveAllowedTools(all: readonly string[], fileText: string | u
 export type ToolRegistrar = {
   registerTool(
     name: string,
-    config: { title?: string; description?: string; inputSchema?: unknown; annotations?: Record<string, boolean> },
+    config: {
+      title?: string;
+      description?: string;
+      inputSchema?: unknown;
+      annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+    },
     cb: (args: Record<string, unknown>) => unknown,
   ): unknown;
 };
@@ -177,6 +199,52 @@ export function registerTools(
       (given) => {
         const args = op.method === "wait" ? { timeout_seconds: WEB_WAIT_SECONDS, ...given } : (given ?? {});
         return asResult(() => proxy.call(op.method, toolParams(args, caller.id), callLimitMs(op, args)));
+      },
+    );
+  }
+}
+
+export interface RegisterSurfaceOptions {
+  tools?: readonly McpSurfaceTool[];
+  omitAgent?: boolean;
+  defaultAgent?: () => Promise<string | undefined>;
+}
+
+/** Declares the allowed consolidated 28-tool surface on one HTTP MCP server. */
+export function registerSurfaceTools(
+  server: unknown,
+  allowed: ReadonlySet<string>,
+  proxy: ToolProxy,
+  caller: Caller,
+  options?: RegisterSurfaceOptions,
+): void {
+  if (!surfaceInputSchema || !dispatchSurfaceTool) {
+    throw new Error("Installed @cello-protocol/cli does not export consolidated MCP surface helpers; upgrade @cello-protocol/cli or pass --legacy-tools.");
+  }
+  const registrar = server as ToolRegistrar;
+  const tools = options?.tools ?? SURFACE_TOOLS;
+  const omitAgent = options?.omitAgent === true;
+
+  for (const tool of tools) {
+    if (!allowed.has(tool.tool)) continue;
+    registrar.registerTool(
+      tool.tool,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: surfaceInputSchema(tool, { omitAgent }),
+        annotations: tool.annotations,
+      },
+      (given) => {
+        const raw = given ?? {};
+        // On a single-agent endpoint (omitAgent: true), never let a client smuggle a different agent name.
+        const args = omitAgent ? { ...raw, agent: undefined } : raw;
+        return asResult(() =>
+          dispatchSurfaceTool!(tool, args, caller.id, {
+            call: (method, params, timeoutMs) => proxy.call(method, params, timeoutMs),
+            ...(options?.defaultAgent ? { defaultAgent: options.defaultAgent } : {}),
+          }),
+        );
       },
     );
   }

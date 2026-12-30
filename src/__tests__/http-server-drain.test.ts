@@ -16,10 +16,10 @@ describe("startMcpHttpServer graceful drain", () => {
     let resolveDaemonReceived!: () => void;
     const daemonReceived = new Promise<void>((resolve) => { resolveDaemonReceived = resolve; });
     fake.respond = async (method) => {
-      if (method === "status") {
+      if (method === "agents") {
         resolveDaemonReceived();
         await new Promise<void>((resolve) => { releaseDaemonReply = resolve; });
-        return { pid: 123, connected: true };
+        return { agents: [] };
       }
       return undefined;
     };
@@ -66,7 +66,7 @@ describe("startMcpHttpServer graceful drain", () => {
           jsonrpc: "2.0",
           id: 2,
           method: "tools/call",
-          params: { name: "cello_status", arguments: {} },
+          params: { name: "cello_agent_info", arguments: { section: "agents" } },
         }),
       });
 
