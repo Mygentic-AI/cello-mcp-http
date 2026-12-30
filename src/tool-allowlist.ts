@@ -105,6 +105,7 @@ export function buildWebOperations(ops: readonly Operation[]): Operation[] {
 
 export const WEB_OPERATIONS: readonly Operation[] = buildWebOperations(TOOL_OPERATIONS);
 export const SURFACE_TOOLS: readonly McpSurfaceTool[] = MCP_SURFACE_TOOLS ?? [];
+export const HAS_SURFACE_HELPERS: boolean = Boolean(surfaceInputSchema && dispatchSurfaceTool);
 
 /** Web clients and the proxies in front of them give up on a long call, so a wait is short unless asked. */
 const WEB_WAIT_SECONDS = 50;
@@ -224,6 +225,9 @@ export function registerSurfaceTools(
   const registrar = server as ToolRegistrar;
   const tools = options?.tools ?? SURFACE_TOOLS;
   const omitAgent = options?.omitAgent === true;
+  if (omitAgent && !options?.defaultAgent) {
+    throw new Error("registerSurfaceTools: omitAgent requires defaultAgent.");
+  }
 
   for (const tool of tools) {
     if (!allowed.has(tool.tool)) continue;

@@ -19,6 +19,7 @@ import { DaemonRoute, requestScope, type Caller, type RequestScope } from "./cal
 import { logEvent, type LogFn } from "./log.js";
 import { McpHttpConfigError, isLoopbackHost } from "./http-config.js";
 import {
+  HAS_SURFACE_HELPERS,
   SURFACE_TOOLS,
   ToolsFileError,
   collectSurfaceToolNames,
@@ -28,7 +29,7 @@ import {
   resolveAllowedTools,
 } from "./tool-allowlist.js";
 import { DaemonRefused, type McpSurfaceTool, type Operation } from "./v2.js";
-import { SERVER_INSTRUCTIONS } from "./instructions.js";
+import { LEGACY_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS } from "./instructions.js";
 import { AgentGuardError, guardProxy, resolvePermittedAgents } from "./agent-guard.js";
 import express from "express";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
@@ -108,8 +109,12 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
     throw new McpHttpConfigError("insecure_bind", `refusing to listen on ${opts.host} without TLS; pass --tls-cert/--tls-key, or bind to 127.0.0.1 and put your own TLS in front.`);
   }
 
-  const useLegacy = opts.legacyTools === true || opts.operations !== undefined || (opts.surfaceTools ?? SURFACE_TOOLS).length === 0;
   const activeSurfaceTools = opts.surfaceTools ?? SURFACE_TOOLS;
+  const surfaceAvailable = activeSurfaceTools.length > 0 && HAS_SURFACE_HELPERS;
+  const useLegacy = opts.legacyTools === true || opts.operations !== undefined || !surfaceAvailable;
+  if (!opts.legacyTools && opts.operations === undefined && !surfaceAvailable) {
+    log("mcp.http.surface.fallback_legacy", { reason: "cli_missing_consolidated_surface" });
+  }
   const allNames = useLegacy ? collectToolNames(opts.operations) : collectSurfaceToolNames(activeSurfaceTools);
   let allowed: Set<string>;
   try {
@@ -223,7 +228,7 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
   function buildServer(caller: Caller): McpServerV2 {
     const server = new McpServerV2(
       { name: "cello", version: opts.version },
-      { instructions: SERVER_INSTRUCTIONS },
+      { instructions: useLegacy ? LEGACY_SERVER_INSTRUCTIONS : SERVER_INSTRUCTIONS },
     );
     const guarded = guardProxy(route.proxy(), permitted, log);
     if (useLegacy) {

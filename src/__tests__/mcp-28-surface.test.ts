@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { startMcpHttpServer, type McpHttpHandle } from "../http-server.js";
-import { SURFACE_TOOLS, WEB_OPERATIONS } from "../tool-allowlist.js";
+import { parseHttpArgs } from "../http-config.js";
+import { LEGACY_SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS } from "../instructions.js";
+import { SURFACE_TOOLS, WEB_OPERATIONS, registerSurfaceTools } from "../tool-allowlist.js";
 import { fakeDaemon, type Fake } from "./helpers/fake-daemon.js";
 
 const TOKEN = "t".repeat(40);
@@ -88,5 +90,46 @@ describe("consolidated 28-tool HTTP MCP surface", () => {
     const { tools } = await client.listTools();
     expect(tools.length).toBe(WEB_OPERATIONS.length);
     expect(tools.some((t) => t.name === "cello_agents")).toBe(true);
+    expect(client.getInstructions()).toBe(LEGACY_SERVER_INSTRUCTIONS);
+  });
+
+  it("filters cello_agent_info roster on single-agent endpoints, preserves COUNTED_READS defer_commit, and falls back cleanly on empty surfaceTools", async () => {
+    dir = await mkdtemp(join(tmpdir(), "httpmcp-extra-"));
+    fake = await fakeDaemon(dir);
+    fake.respond = (method) => {
+      if (method === "receive") return { messages: [], commit_token: "tok-123" };
+      return undefined;
+    };
+    handle = await startMcpHttpServer({
+      socketPath: fake.path, host: "127.0.0.1", port: 0, token: TOKEN, version: "0.0.0-test",
+      agents: ["alice"],
+      log: () => {},
+    });
+    client = new Client({ name: "test", version: "0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(handle.url), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } }));
+    expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
+
+    const agentsRes = await client.callTool({ name: "cello_agent_info", arguments: { section: "agents" } });
+    const parsed = JSON.parse((agentsRes.content as Array<{ text: string }>)[0]!.text) as { agents: Array<{ name: string }> };
+    expect(parsed.agents.map((a) => a.name)).toEqual(["alice"]);
+
+    await client.callTool({ name: "cello_receive", arguments: {} });
+    const receiveCall = fake.calls.find((c) => c.method === "receive");
+    expect(receiveCall?.params?.["defer_commit"]).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fake.calls.some((c) => c.method === "commit_read" && c.params?.["token"] === "tok-123")).toBe(true);
+
+    // Fallback when loaded CLI lacks consolidated surface
+    await client.close(); client = undefined;
+    await handle.close(); handle = undefined;
+    const events: string[] = [];
+    handle = await startMcpHttpServer({
+      socketPath: fake.path, host: "127.0.0.1", port: 0, token: TOKEN, version: "0.0.0-test",
+      surfaceTools: [],
+      log: (ev) => events.push(ev),
+    });
+    expect(events).toContain("mcp.http.surface.fallback_legacy");
+    expect(parseHttpArgs(["--port", "8787", "--legacy-tools"]).legacyTools).toBe(true);
+    expect(() => registerSurfaceTools({ registerTool() {} }, new Set(["cello_inbox"]), { call: async () => ({}) }, { id: "s", label: "s" }, { omitAgent: true })).toThrow(/omitAgent requires defaultAgent/);
   });
 });
