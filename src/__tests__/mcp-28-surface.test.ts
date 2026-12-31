@@ -25,9 +25,11 @@ afterEach(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-describe("consolidated 28-tool HTTP MCP surface", () => {
-  it("serves the 28 consolidated tools by default with titles, annotations, and optional agent", async () => {
-    dir = await mkdtemp(join(tmpdir(), "httpmcp-28-"));
+const cliHasFullParitySurface = SURFACE_TOOLS.some((t) => t.tool === "cello_wait");
+
+describe("consolidated 34-tool full-parity HTTP MCP surface", () => {
+  it("serves the consolidated surface tools by default with titles, annotations, and optional agent", async () => {
+    dir = await mkdtemp(join(tmpdir(), "httpmcp-34-"));
     fake = await fakeDaemon(dir);
     handle = await startMcpHttpServer({
       socketPath: fake.path, host: "127.0.0.1", port: 0, token: TOKEN, version: "0.0.0-test", log: () => {},
@@ -36,7 +38,7 @@ describe("consolidated 28-tool HTTP MCP surface", () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(handle.url), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } }));
 
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(28);
+    expect(tools.length).toBe(cliHasFullParitySurface ? 34 : 28);
     expect(tools.length).toBe(SURFACE_TOOLS.length);
     for (const tool of tools) {
       expect(typeof tool.title).toBe("string");
@@ -47,6 +49,21 @@ describe("consolidated 28-tool HTTP MCP surface", () => {
     const props = (inbox.inputSchema.properties ?? {}) as Record<string, unknown>;
     expect("agent" in props).toBe(true);
     expect(inbox.inputSchema.required ?? []).not.toContain("agent");
+
+    if (cliHasFullParitySurface) {
+      // cello_proof_export strips out and tightens inline to const: true over HTTP
+      const proofExport = tools.find((t) => t.name === "cello_proof_export")!;
+      const exportProps = (proofExport.inputSchema.properties ?? {}) as Record<string, Record<string, unknown>>;
+      expect("out" in exportProps).toBe(false);
+      expect(exportProps["inline"]).toMatchObject({ const: true });
+      expect(proofExport.annotations?.readOnlyHint).toBe(true);
+
+      // cello_proof_read strips file over HTTP
+      const proofRead = tools.find((t) => t.name === "cello_proof_read")!;
+      const proofReadProps = (proofRead.inputSchema.properties ?? {}) as Record<string, unknown>;
+      expect("file" in proofReadProps).toBe(false);
+      expect("json" in proofReadProps).toBe(true);
+    }
   });
 
   it("omits agent from every tool schema on single-agent endpoints and ignores smuggled agent values", async () => {
@@ -61,7 +78,7 @@ describe("consolidated 28-tool HTTP MCP surface", () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(handle.url), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } }));
 
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(28);
+    expect(tools.length).toBe(cliHasFullParitySurface ? 34 : 28);
     for (const tool of tools) {
       const props = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
       expect("agent" in props).toBe(false);
@@ -74,6 +91,82 @@ describe("consolidated 28-tool HTTP MCP surface", () => {
     expect(inboxCall).toBeDefined();
     expect(inboxCall?.params?.["agent"]).toBe("a".repeat(64));
     expect(inboxCall?.params?.["caller_surface"]).toBe("mcp");
+  });
+
+  it.skipIf(!cliHasFullParitySurface)("enforces HTTP defaults and inline-only guards on cello_wait, cello_proof_read, cello_proof_export, and cello_agent_manage", async () => {
+    dir = await mkdtemp(join(tmpdir(), "httpmcp-parity-"));
+    fake = await fakeDaemon(dir);
+    const SESSION_ID = "22".repeat(16);
+    const SEAL_KEY = "11".repeat(32);
+    const legacyTranscript = { version: 1, session_id: SESSION_ID, entries: [{ pos: 1, text: "hi" }] };
+    const legacySummary = { session_id: SESSION_ID, seal_id: "ab".repeat(32), positions: 1, revealed: 1 };
+    fake.respond = (method) => {
+      if (method === "export_transcript") return { file: legacyTranscript, summary: legacySummary };
+      return undefined;
+    };
+    handle = await startMcpHttpServer({
+      socketPath: fake.path, host: "127.0.0.1", port: 0, token: TOKEN, version: "0.0.0-test",
+      agents: ["alice"],
+      log: () => {},
+    });
+    client = new Client({ name: "test", version: "0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(handle.url), { requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } } }));
+    fake.calls.length = 0;
+
+    // 1. cello_wait defaults timeout_seconds to 50 over HTTP
+    const waitRes = await client.callTool({ name: "cello_wait", arguments: {} });
+    expect((waitRes as { isError?: boolean }).isError).not.toBe(true);
+    const waitCall = fake.calls.find((c) => c.method === "wait");
+    expect(waitCall?.params?.["timeout_seconds"]).toBe(50);
+
+    // 2. cello_proof_export rejects smuggled out at schema validation (zero daemon calls)
+    const callsBeforeBadOut = fake.calls.length;
+    const badOut = await client.callTool({
+      name: "cello_proof_export",
+      arguments: { session_id: SESSION_ID, out: "/tmp/pwn.json" },
+    });
+    expect(badOut.isError).toBe(true);
+    expect(fake.calls.length).toBe(callsBeforeBadOut);
+
+    // 3. cello_proof_export forces inline: true and normalizes <=0.0.342 { file, summary }
+    const okExport = await client.callTool({
+      name: "cello_proof_export",
+      arguments: { session_id: SESSION_ID, all: true },
+    });
+    expect(okExport.isError).not.toBe(true);
+    expect(JSON.parse(((okExport.content as Array<{ text: string }>)[0]!).text)).toEqual({
+      ...legacySummary,
+      inline: true,
+      transcript: legacyTranscript,
+    });
+
+    // 4. cello_proof_read rejects smuggled file (zero daemon calls) and allows agentless verify_seal inline
+    const callsBeforeBadFile = fake.calls.length;
+    const badFile = await client.callTool({
+      name: "cello_proof_read",
+      arguments: { action: "verify_seal", file: "/etc/passwd", json: "{}", seal_key: SEAL_KEY },
+    });
+    expect(badFile.isError).toBe(true);
+    expect(fake.calls.length).toBe(callsBeforeBadFile);
+
+    const okVerify = await client.callTool({
+      name: "cello_proof_read",
+      arguments: { action: "verify_seal", json: "{\"s\":1}", seal_key: SEAL_KEY },
+    });
+    expect(okVerify.isError).not.toBe(true);
+    const verifyCall = fake.calls.find((c) => c.method === "verify_seal");
+    expect(verifyCall?.params?.["json"]).toBe("{\"s\":1}");
+    expect("agent" in (verifyCall?.params ?? {})).toBe(false);
+
+    // 5. cello_agent_manage create is refused on single-agent endpoint
+    const badCreate = await client.callTool({
+      name: "cello_agent_manage",
+      arguments: { action: "create", name: "charlie" },
+    });
+    expect(badCreate.isError).toBe(true);
+    expect(JSON.parse(((badCreate.content as Array<{ text: string }>)[0]!).text)).toMatchObject({
+      error: "agent_not_permitted",
+    });
   });
 
   it("legacyTools: true exposes the full legacy web operations surface", async () => {

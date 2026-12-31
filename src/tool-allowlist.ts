@@ -211,7 +211,7 @@ export interface RegisterSurfaceOptions {
   defaultAgent?: () => Promise<string | undefined>;
 }
 
-/** Declares the allowed consolidated 28-tool surface on one HTTP MCP server. */
+/** Declares the allowed consolidated 34-tool full-parity surface on one HTTP MCP server. */
 export function registerSurfaceTools(
   server: unknown,
   allowed: ReadonlySet<string>,
@@ -231,18 +231,37 @@ export function registerSurfaceTools(
 
   for (const tool of tools) {
     if (!allowed.has(tool.tool)) continue;
+    const rawShape = surfaceInputSchema(tool, { omitAgent });
+    let schema: unknown = rawShape;
+    let description = tool.description;
+    let annotations = tool.annotations;
+
+    if (tool.tool === "cello_proof_export") {
+      delete rawShape["out"];
+      const inlineDesc =
+        "Return the verifiable transcript JSON directly in the response payload without writing a file to disk. Always true over HTTP.";
+      rawShape["inline"] = z.literal(true).describe(inlineDesc).optional();
+      schema = z.strictObject(rawShape);
+      description = EXPORT_TRANSCRIPT_DESCRIPTION.replace(/cello_export_seal/g, "cello_proof_read");
+      annotations = INLINE_READONLY_ANNOTATIONS;
+    } else if (tool.tool === "cello_proof_read") {
+      delete rawShape["file"];
+      schema = z.strictObject(rawShape);
+    }
+
     registrar.registerTool(
       tool.tool,
       {
         title: tool.title,
-        description: tool.description,
-        inputSchema: surfaceInputSchema(tool, { omitAgent }),
-        annotations: tool.annotations,
+        description,
+        inputSchema: schema,
+        annotations,
       },
       (given) => {
         const raw = given ?? {};
         // On a single-agent endpoint (omitAgent: true), never let a client smuggle a different agent name.
-        const args = omitAgent ? { ...raw, agent: undefined } : raw;
+        const scopedArgs = omitAgent ? { ...raw, agent: undefined } : raw;
+        const args = tool.tool === "cello_wait" ? { timeout_seconds: WEB_WAIT_SECONDS, ...scopedArgs } : scopedArgs;
         return asResult(() =>
           dispatchSurfaceTool!(tool, args, caller.id, {
             call: (method, params, timeoutMs) => proxy.call(method, params, timeoutMs),
