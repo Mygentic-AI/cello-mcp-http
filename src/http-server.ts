@@ -55,7 +55,7 @@ export interface McpHttpOptions {
    * use (e.g. the Tailscale Funnel URL), since behind a tunnel this process only sees 127.0.0.1. `stateDir`
    * holds the pairing code and the hashed tokens. Undefined = static bearer token only.
    */
-  oauth?: { publicUrl: string; stateDir: string; codeUrl?: string };
+  oauth?: { publicUrl: string; stateDir: string; codeUrl?: string; portalApproveUrl?: string };
   maxSessions?: number;
   /** Close a 2025-era session with no open stream and no call in flight after this long (default 120 s). */
   streamIdleMs?: number;
@@ -146,7 +146,18 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
     if (publicBase.pathname !== "/") throw new McpHttpConfigError("bad_public_url", `--public-url must be an origin with no path, like https://host.example; got ${opts.oauth.publicUrl}`);
     const loopback = publicBase.hostname === "localhost" || publicBase.hostname === "127.0.0.1";
     if (publicBase.protocol !== "https:" && !loopback) throw new McpHttpConfigError("bad_public_url", `--public-url must be https (tokens travel on it); got ${opts.oauth.publicUrl}`);
-    provider = new CelloOAuthProvider(opts.oauth.stateDir, log, opts.oauth.codeUrl);
+    let portalApprove: URL | undefined;
+    if (opts.oauth.portalApproveUrl !== undefined) {
+      try {
+        portalApprove = new URL(opts.oauth.portalApproveUrl);
+      } catch {
+        throw new McpHttpConfigError("bad_public_url", `--portal-approve-url is not a valid URL: ${opts.oauth.portalApproveUrl}`);
+      }
+      if (portalApprove.protocol !== "https:" && !isLoopbackHost(portalApprove.hostname)) {
+        throw new McpHttpConfigError("bad_public_url", `--portal-approve-url must be https; got ${opts.oauth.portalApproveUrl}`);
+      }
+    }
+    provider = new CelloOAuthProvider(opts.oauth.stateDir, log, opts.oauth.codeUrl, { publicBase, portalApprove });
     resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(MCP_PATH, publicBase));
   }
 
@@ -450,6 +461,9 @@ export async function startMcpHttpServer(opts: McpHttpOptions): Promise<McpHttpH
     app.set("trust proxy", "loopback");
     app.use(mcpAuthRouter({ provider, issuerUrl: publicBase, resourceServerUrl: new URL(MCP_PATH, publicBase), resourceName: "CELLO" }));
     const p = provider;
+    app.get("/authorize/manual", (req, res) => {
+      p.manualConsent(req, res);
+    });
     app.post("/authorize/approve", express.urlencoded({ extended: false, limit: "4kb" }), (req, res) => {
       p.approve(req, res).catch((err: unknown) => {
         log("mcp.http.oauth.approve.failed", { error: err instanceof Error ? err.message : String(err) });

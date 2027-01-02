@@ -56,6 +56,7 @@ export interface HttpArgs {
   publicUrl?: string;
   stateDir?: string;
   codeUrl?: string;
+  portalApproveUrl?: string;
   maxSessions: number;
   idleTimeoutS: number;
   legacyTools: boolean;
@@ -80,6 +81,7 @@ export const HTTP_USAGE = `cello-mcp-http — the CELLO MCP tools over Streamabl
   --state-dir <path>      where OAuth state and the pairing code live (default ~/.cello/mcp-http)
   --code-url <url>        where the operator gets a pairing code when they have no terminal (e.g. a
                           hosted agent's portal page); the sign-in page links there instead
+  --portal-approve-url <url>  hosted portal consent page that approves OAuth using the owner's session
   --max-sessions <n>      concurrent MCP sessions (default 16)
   --idle-timeout-s <n>    close a session with no open stream and no call after this long (default 120)
 
@@ -114,6 +116,7 @@ export function parseHttpArgs(argv: readonly string[]): HttpArgs {
       case "--public-url": out.publicUrl = v(); break;
       case "--state-dir": out.stateDir = v(); break;
       case "--code-url": out.codeUrl = v(); break;
+      case "--portal-approve-url": out.portalApproveUrl = v(); break;
       case "--max-sessions": out.maxSessions = positive(a, v()); break;
       case "--idle-timeout-s": out.idleTimeoutS = positive(a, v()); break;
       case "--legacy-tools": out.legacyTools = true; break;

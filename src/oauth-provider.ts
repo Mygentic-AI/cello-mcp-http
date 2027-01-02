@@ -6,7 +6,7 @@
  * that `cello-mcp-http pair` printed at the operator's machine. The consent page carries no authority —
  * the pending request lives here, keyed by a random id, and the page posts back only that id and the code.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
 import type { OAuthServerProvider, AuthorizationParams } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
@@ -24,11 +24,25 @@ const CODE_TTL_MS = 5 * 60_000;
 /** Registration is open to the internet; this bounds what a flood of it can store. */
 export const MAX_CLIENTS = 100;
 const UNUSED_CLIENT_TTL_S = 60 * 60;
+export const OAUTH_BIND_COOKIE = "cello_oauth_bind";
 
-interface Pending { client: OAuthClientInformationFull; params: AuthorizationParams; expiresAt: number }
+interface Pending { client: OAuthClientInformationFull; params: AuthorizationParams; expiresAt: number; bindHash?: string }
 interface AuthCode { clientId: string; challenge: string; redirectUri: string; scopes: string[]; resource?: string; expiresAt: number }
 
 const secret = () => randomBytes(32).toString("base64url");
+
+function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  const prefix = `${name}=`;
+  for (const part of header.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      const val = trimmed.slice(prefix.length);
+      return val !== "" ? val : undefined;
+    }
+  }
+  return undefined;
+}
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -49,11 +63,24 @@ export class CelloOAuthProvider implements OAuthServerProvider {
   /** Requests already approved, so a second submit of the same form (a double click, a browser resend) is not reported as expired. */
   private readonly approved = new Map<string, number>();
 
+  private readonly publicBase?: URL;
+  private readonly portalApprove?: URL;
+
   /**
    * `codeUrl` is where the operator gets a code when they have no terminal (a hosted agent: its owner's
    * portal page). Unset, the page tells them to run `cello-mcp-http pair` on the machine.
+   * When `portalApprove` is also configured, `/authorize` binds a browser cookie and redirects straight to
+   * the portal consent page for 1-click approval, keeping `/authorize/manual` as a pairing-code fallback.
    */
-  constructor(private readonly stateDir: string, private readonly log: LogFn, private readonly codeUrl?: string) {}
+  constructor(
+    private readonly stateDir: string,
+    private readonly log: LogFn,
+    private readonly codeUrl?: string,
+    opts?: { publicBase?: URL; portalApprove?: URL },
+  ) {
+    this.publicBase = opts?.publicBase;
+    this.portalApprove = opts?.portalApprove;
+  }
 
   get clientsStore(): OAuthRegisteredClientsStore {
     const stateDir = this.stateDir;
@@ -79,16 +106,52 @@ export class CelloOAuthProvider implements OAuthServerProvider {
   }
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
+    if (this.portalApprove !== undefined && this.publicBase !== undefined) {
+      const bind = secret();
+      const id = await this.openPending(client, params, tokenHash(bind));
+      const secure = this.publicBase.protocol === "https:" ? "; Secure" : "";
+      res.setHeader(
+        "Set-Cookie",
+        `${OAUTH_BIND_COOKIE}=${bind}; Path=/authorize; HttpOnly; SameSite=Lax; Max-Age=600${secure}`,
+      );
+      const target = new URL(this.portalApprove.href);
+      target.searchParams.set("endpoint", this.publicBase.origin);
+      target.searchParams.set("request", id);
+      target.searchParams.set("client", client.client_name ?? "An app");
+      this.log("mcp.http.oauth.authorize.portal_redirect", { clientId: client.client_id });
+      res.redirect(302, target.href);
+      return;
+    }
     const id = await this.openPending(client, params);
     this.log("mcp.http.oauth.authorize.opened", { clientId: client.client_id });
     res.status(200).type("html").send(this.consentPage(id, client));
   }
 
+  /** GET /authorize/manual?request=<id> — manual pairing-code fallback when signing in from another browser. */
+  manualConsent(req: Request, res: Response): void {
+    this.prune();
+    const id = typeof req.query["request"] === "string" ? req.query["request"] : "";
+    const p = this.pending.get(id);
+    if (!p && this.approved.has(id)) {
+      res.status(200).type("html").send(page("Already approved", "<h1>Already approved</h1><p>This sign-in was approved. Return to the app; you can close this page.</p>"));
+      return;
+    }
+    if (!p) {
+      res.status(400).type("html").send(page("Request expired", "<h1>This request has expired</h1><p>Go back to the app and start connecting again.</p>"));
+      return;
+    }
+    res.status(200).type("html").send(this.consentPage(id, p.client));
+  }
+
   /** Records an authorization request server-side; the page only ever carries this id. */
-  async openPending(client: OAuthClientInformationFull, params: AuthorizationParams = { codeChallenge: "", redirectUri: client.redirect_uris[0] ?? "" }): Promise<string> {
+  async openPending(
+    client: OAuthClientInformationFull,
+    params: AuthorizationParams = { codeChallenge: "", redirectUri: client.redirect_uris[0] ?? "" },
+    bindHash?: string,
+  ): Promise<string> {
     this.prune();
     const id = secret();
-    this.pending.set(id, { client, params, expiresAt: Date.now() + PENDING_TTL_MS });
+    this.pending.set(id, { client, params, expiresAt: Date.now() + PENDING_TTL_MS, bindHash });
     return id;
   }
 
@@ -114,7 +177,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
   /** POST /authorize/approve — the only place a client is granted access. */
   async approve(req: Request, res: Response): Promise<void> {
     this.prune();
-    const body = (req.body ?? {}) as { request?: unknown; code?: unknown };
+    const body = (req.body ?? {}) as { request?: unknown; code?: unknown; via?: unknown };
     const id = typeof body.request === "string" ? body.request : "";
     const p = this.pending.get(id);
     if (!p && this.approved.has(id)) {
@@ -124,6 +187,24 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
     if (!p) {
       res.status(400).type("html").send(page("Request expired", "<h1>This request has expired</h1><p>Go back to the app and start connecting again.</p>"));
       return;
+    }
+    if (body.via === "portal") {
+      const presentedBind = readCookie(req.headers.cookie, OAUTH_BIND_COOKIE);
+      const validBind =
+        p.bindHash !== undefined &&
+        presentedBind !== undefined &&
+        timingSafeEqual(Buffer.from(tokenHash(presentedBind), "hex"), Buffer.from(p.bindHash, "hex"));
+      if (!validBind) {
+        this.log("mcp.http.oauth.portal_bind.mismatch", { clientId: p.client.client_id });
+        res.status(403).type("html").send(
+          this.consentPage(
+            id,
+            p.client,
+            "This sign-in started in a different browser. Enter a 10-minute connection code from your CELLO portal below to finish approving.",
+          ),
+        );
+        return;
+      }
     }
     const code = typeof body.code === "string" ? body.code : "";
     const { result, attemptsLeft } = await consumePairingCode(this.stateDir, code);
@@ -138,6 +219,10 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
     }
     this.pending.delete(id);
     this.approved.set(id, Date.now() + PENDING_TTL_MS);
+    if (p.bindHash !== undefined) {
+      const secure = this.publicBase?.protocol === "https:" ? "; Secure" : "";
+      res.setHeader("Set-Cookie", `${OAUTH_BIND_COOKIE}=; Path=/authorize; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+    }
     const authCode = secret();
     this.codes.set(authCode, {
       clientId: p.client.client_id,

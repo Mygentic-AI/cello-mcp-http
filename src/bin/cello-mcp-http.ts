@@ -76,7 +76,14 @@ try {
     tls: args.tlsCert !== undefined && args.tlsKey !== undefined
       ? { cert: readFileSync(args.tlsCert, "utf8"), key: readFileSync(args.tlsKey, "utf8") }
       : undefined,
-    oauth: args.publicUrl !== undefined ? { publicUrl: args.publicUrl, stateDir: args.stateDir ?? defaultStateDir, codeUrl: args.codeUrl } : undefined,
+    oauth: args.publicUrl !== undefined
+      ? {
+          publicUrl: args.publicUrl,
+          stateDir: args.stateDir ?? defaultStateDir,
+          codeUrl: args.codeUrl,
+          portalApproveUrl: args.portalApproveUrl,
+        }
+      : undefined,
     maxSessions: args.maxSessions,
     streamIdleMs: args.idleTimeoutS * 1000,
     legacyTools: args.legacyTools || process.env["CELLO_MCP_LEGACY"] === "1",
