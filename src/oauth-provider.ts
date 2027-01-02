@@ -106,11 +106,12 @@ export class CelloOAuthProvider implements OAuthServerProvider {
   }
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
+    res.setHeader?.("Cache-Control", "no-store");
     if (this.portalApprove !== undefined && this.publicBase !== undefined) {
       const bind = secret();
       const id = await this.openPending(client, params, tokenHash(bind));
       const secure = this.publicBase.protocol === "https:" ? "; Secure" : "";
-      res.setHeader(
+      res.setHeader?.(
         "Set-Cookie",
         `${OAUTH_BIND_COOKIE}=${bind}; Path=/authorize; HttpOnly; SameSite=Lax; Max-Age=600${secure}`,
       );
@@ -129,6 +130,7 @@ export class CelloOAuthProvider implements OAuthServerProvider {
 
   /** GET /authorize/manual?request=<id> — manual pairing-code fallback when signing in from another browser. */
   manualConsent(req: Request, res: Response): void {
+    res.setHeader?.("Cache-Control", "no-store");
     this.prune();
     const id = typeof req.query["request"] === "string" ? req.query["request"] : "";
     const p = this.pending.get(id);
@@ -176,6 +178,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
 
   /** POST /authorize/approve — the only place a client is granted access. */
   async approve(req: Request, res: Response): Promise<void> {
+    res.setHeader?.("Cache-Control", "no-store");
     this.prune();
     const body = (req.body ?? {}) as { request?: unknown; code?: unknown; via?: unknown };
     const id = typeof body.request === "string" ? body.request : "";
@@ -221,7 +224,7 @@ ${error ? `<p class="err">${esc(error)}</p>` : ""}
     this.approved.set(id, Date.now() + PENDING_TTL_MS);
     if (p.bindHash !== undefined) {
       const secure = this.publicBase?.protocol === "https:" ? "; Secure" : "";
-      res.setHeader("Set-Cookie", `${OAUTH_BIND_COOKIE}=; Path=/authorize; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+      res.setHeader?.("Set-Cookie", `${OAUTH_BIND_COOKIE}=; Path=/authorize; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
     }
     const authCode = secret();
     this.codes.set(authCode, {
